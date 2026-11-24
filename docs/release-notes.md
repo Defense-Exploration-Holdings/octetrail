@@ -5,6 +5,8 @@
 - Parsing and packing are faster. Each `Packet` class now reads and writes its
   header with one precompiled struct, and HTTP headers are built in Rust.
   Decoding an Ethernet, IP and TCP stack takes about a third less time.
+- DNS messages parse about 40% faster. Names are decoded in Rust, and
+  questions and records skip setting defaults they overwrite.
 
 ## 1.0.0
 

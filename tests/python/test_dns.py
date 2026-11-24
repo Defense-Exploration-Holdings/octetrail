@@ -224,6 +224,20 @@ class DnsTests(unittest.TestCase):
         self.assertFalse(hasattr(message.an[0], "ip"))
         self.assertEqual(bytes(message), wire)
 
+    def test_record_classes_with_their_own_init_are_called(self):
+        class Record(dns.DNS.RR):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.made = True
+
+        class Sub(dns.DNS):
+            RR = Record
+
+        wire = bytes.fromhex(next(c["wire"] for c in F.cases() if c["id"] == "rr-1"))
+        self.assertTrue(Sub(wire).an[0].made)
+        record = dns.DNS(wire).an[0]
+        self.assertEqual((record.data, bytes(dns.DNS(wire))), (b"", wire))
+
     def test_pointer_chains_share_one_budget(self):
         # Each owner name follows a chain of 7000 backward pointers.
         links, base = 7000, 12 + 1 + 10

@@ -106,7 +106,24 @@ def unpack_name(buf, off):
         raise ShortPointerError("unpack requires a buffer of 2 bytes") from None
     except _native.DnsFormatError as error:
         raise UnpackError(str(error)) from None
-    return _decode(name), off
+    return (name if type(name) is str else _decode(name)), off
+
+
+_HH = struct.Struct(">HH")
+_HHIH = struct.Struct(">HHIH")
+
+
+def _new(cls):
+    """``cls()``, without setting the defaults that the caller overwrites.
+
+    Only for the Q and RR classes, whose unpackers set every header field. A
+    class with its own ``__init__`` is called as usual.
+    """
+    if cls.__init__ is not Packet.__init__:
+        return cls()
+    obj = cls.__new__(cls)
+    obj.data = b""
+    return obj
 
 
 class DNS(Packet):
@@ -361,9 +378,9 @@ class DNS(Packet):
 
     def unpack_q(self, buf, off):
         """Return the question at ``off`` and the offset after it."""
-        q = self.Q()
+        q = _new(self.Q)
         q.name, off = unpack_name(buf, off)
-        q.type, q.cls = struct.unpack(">HH", buf[off : off + 4])
+        q.type, q.cls = _HH.unpack(buf[off : off + 4])
         off += 4
         return q, off
 
@@ -375,9 +392,9 @@ class DNS(Packet):
 
     def unpack_rr(self, buf, off):
         """Return the resource record at ``off`` and the offset after it."""
-        rr = self.RR()
+        rr = _new(self.RR)
         rr.name, off = unpack_name(buf, off)
-        rr.type, rr.cls, rr.ttl, rdlen = struct.unpack(">HHIH", buf[off : off + 10])
+        rr.type, rr.cls, rr.ttl, rdlen = _HHIH.unpack(buf[off : off + 10])
         off += 10
         rr.rdata = buf[off : off + rdlen]
         rr.rlen = rdlen

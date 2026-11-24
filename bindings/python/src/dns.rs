@@ -3,7 +3,7 @@
 use octetrail::dns;
 use pyo3::exceptions::{PyException, PyMemoryError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict};
+use pyo3::types::{PyBytes, PyDict, PyString};
 
 pyo3::create_exception!(_native, DnsFormatError, PyException);
 pyo3::create_exception!(_native, DnsLabelError, PyException);
@@ -46,8 +46,9 @@ fn _dns_pack_name<'py>(
     }
 }
 
-/// `unpack_name` without the UTF-8 decoding: `(labels joined by dots, next
-/// offset, steps left, bytes left)`, charging the budget passed in.
+/// `unpack_name`: `(labels joined by dots, next offset, steps left, bytes
+/// left)`, charging the budget passed in. The name is a `str` when it is
+/// UTF-8, and otherwise the raw bytes, for Python to raise the decode error.
 #[pyfunction]
 fn _dns_unpack_name<'py>(
     py: Python<'py>,
@@ -55,7 +56,7 @@ fn _dns_unpack_name<'py>(
     offset: usize,
     steps: usize,
     bytes: usize,
-) -> PyResult<(Bound<'py, PyBytes>, usize, usize, usize)> {
+) -> PyResult<(Bound<'py, PyAny>, usize, usize, usize)> {
     let mut budget = dns::Budget { steps, bytes };
     // A name that ends one byte into a compression pointer is the only
     // short field here; dpkt raises struct.error for it.
@@ -64,7 +65,11 @@ fn _dns_unpack_name<'py>(
             dns::Error::ShortField => DnsShortPointerError::new_err(failure.to_string()),
             other => error(other),
         })?;
-    Ok((PyBytes::new(py, &raw), next, budget.steps, budget.bytes))
+    let name = match std::str::from_utf8(&raw) {
+        Ok(text) => PyString::new(py, text).into_any(),
+        Err(_) => PyBytes::new(py, &raw).into_any(),
+    };
+    Ok((name, next, budget.steps, budget.bytes))
 }
 
 /// `(start, end)` of each TXT or HINFO character string.
