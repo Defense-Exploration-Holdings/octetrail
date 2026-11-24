@@ -1,5 +1,11 @@
 # Release notes
 
+## Unreleased
+
+- Parsing and packing are faster. Each `Packet` class now reads and writes its
+  header with one precompiled struct, and HTTP headers are built in Rust.
+  Decoding an Ethernet, IP and TCP stack takes about a third less time.
+
 ## 1.0.0
 
 OctetRail no longer copies dpkt bugs. The API is unchanged, but the results

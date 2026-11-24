@@ -5,9 +5,6 @@ packet on first use, because a chunk length below four makes chunks overlap
 and their data reach to the end of the packet.
 """
 
-import struct
-from functools import partial
-
 from . import _native, crc32c
 from .errors import NeedData
 from .packet import Packet
@@ -145,5 +142,4 @@ def _chunk(buf, row):
     chunk.type, chunk.flags, chunk.len = kind, flags, length
     chunk._lazy = (buf, ds, de)
     chunk.padding = buf[ps:pe] if kind == DATA and length % 4 else b""
-    chunk._pack_hdr = partial(struct.pack, Chunk.__hdr_fmt__)
     return chunk

@@ -1,8 +1,9 @@
 //! Python conversion for HTTP/1.x messages parsed the way dpkt does.
-use octetrail::http::{self, BodyMode, Headers};
-use pyo3::exceptions::PyException;
+use octetrail::http::{self, BodyMode};
+use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{PyBytes, PyList};
 pyo3::create_exception!(_native, HttpFormatError, PyException);
 pyo3::create_exception!(_native, HttpOverflowError, PyException);
 
@@ -14,9 +15,35 @@ fn error(e: http::Error) -> PyErr {
     }
 }
 
+static ORDERED_DICT: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+
+/// The headers that start at `start` as dpkt's ordered dict (one value, or a
+/// list of values when a name repeats), and the offset after them.
 #[pyfunction]
-fn _http_parse_headers(raw: &[u8]) -> PyResult<(Headers, usize)> {
-    http::parse_headers(raw).map_err(error)
+#[pyo3(signature = (raw, start=0))]
+fn _http_parse_headers<'py>(
+    py: Python<'py>,
+    raw: &[u8],
+    start: usize,
+) -> PyResult<(Bound<'py, PyAny>, usize)> {
+    let data = raw
+        .get(start..)
+        .ok_or_else(|| PyValueError::new_err("start is past the end"))?;
+    let (rows, used) = http::parse_headers(data).map_err(error)?;
+    let dict = ORDERED_DICT
+        .get_or_try_init(py, || {
+            Ok::<_, PyErr>(py.import("collections")?.getattr("OrderedDict")?.unbind())
+        })?
+        .bind(py)
+        .call0()?;
+    for (name, mut values) in rows {
+        if values.len() == 1 {
+            dict.set_item(name, values.pop())?;
+        } else {
+            dict.set_item(name, PyList::new(py, values)?)?;
+        }
+    }
+    Ok((dict, start + used))
 }
 
 /// A chunked body and the number of bytes it used.
