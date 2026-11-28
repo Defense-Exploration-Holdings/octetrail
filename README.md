@@ -99,3 +99,5 @@ Original work is under the [BSD 3-Clause license](LICENSE). dpkt attribution and
 its applicable upstream license are retained in [NOTICE](NOTICE) and
 [licenses/dpkt.txt](licenses/dpkt.txt). The synthetic fixtures are original test
 data.
+
+[https://defense-exploration.com/open-source](Defense Exploration Open Source)
