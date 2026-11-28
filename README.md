@@ -100,4 +100,4 @@ its applicable upstream license are retained in [NOTICE](NOTICE) and
 [licenses/dpkt.txt](licenses/dpkt.txt). The synthetic fixtures are original test
 data.
 
-[https://defense-exploration.com/open-source](Defense Exploration Open Source)
+[Defense Exploration Open Source](https://defense-exploration.com/open-source)
