@@ -5,8 +5,8 @@ optionally, ``__bit_fields__`` to split a header field into properties.
 """
 
 import copy
+import keyword
 import struct
-from functools import partial
 from itertools import chain
 
 from .errors import Error, NeedData, PackError, UnpackError
@@ -41,6 +41,36 @@ def _bit_field(ph_name, bits_total, bits_used, bf_name, bf_size):
     return mask, shift, getter, setter
 
 
+def _hdr_unpacker(fields, hdr_struct):
+    """Return a function that sets the header fields from the front of a buffer.
+
+    The function assigns all fields in one statement, which is several times
+    faster than a setattr loop. Field names that are Python keywords, and
+    formats that give more values than there are fields, fall back to the
+    loop, which drops the extra values.
+    """
+    unpack_from = hdr_struct.unpack_from
+    if (
+        not fields
+        or len(hdr_struct.unpack(bytes(hdr_struct.size))) != len(fields)
+        or not all(f.isidentifier() and not keyword.iskeyword(f) for f in fields)
+    ):
+
+        def unpack_hdr(self, buf):
+            for k, v in zip(fields, unpack_from(buf), strict=False):
+                setattr(self, k, v)
+
+        return unpack_hdr
+    targets = ", ".join("self." + f for f in fields)
+    namespace = {"unpack_from": unpack_from}
+    exec("def unpack_hdr(self, buf):\n    %s, = unpack_from(buf)\n" % targets, namespace)
+    return namespace["unpack_hdr"]
+
+
+# Defaults of these types are shared, not copied, for each new packet.
+_IMMUTABLE = frozenset((int, bytes, str, float, bool, type(None)))
+
+
 class _MetaPacket(type):
     def __new__(cls, clsname, clsbases, clsdict):
         t = type.__new__(cls, clsname, clsbases, clsdict)
@@ -50,8 +80,12 @@ class _MetaPacket(type):
             t = type.__new__(cls, clsname, clsbases, clsdict)
             t.__hdr_fields__ = [x[0] for x in st]
             t.__hdr_fmt__ = getattr(t, "__byte_order__", ">") + "".join(x[1] for x in st)
-            t.__hdr_len__ = struct.calcsize(t.__hdr_fmt__)
+            hdr_struct = struct.Struct(t.__hdr_fmt__)
+            t.__hdr_len__ = hdr_struct.size
             t.__hdr_defaults__ = dict(zip(t.__hdr_fields__, [x[2] for x in st], strict=True))
+            # A bound builtin method does not bind again on instance lookup.
+            t._pack_hdr = hdr_struct.pack
+            t._unpack_hdr = _hdr_unpacker(t.__hdr_fields__, hdr_struct)
         bit_fields = getattr(t, "__bit_fields__", None)
         if bit_fields:
             t.__bit_fields_defaults__ = {}
@@ -104,13 +138,14 @@ class Packet(metaclass=_MetaPacket):
                     ) from None
                 raise UnpackError("invalid %s: %r" % (self.__class__.__name__, args[0])) from None
         else:
-            if hasattr(self, "__hdr_fields__"):
-                for k in self.__hdr_fields__:
-                    setattr(self, k, copy.copy(self.__hdr_defaults__[k]))
+            fields = getattr(self, "__hdr_fields__", None)
+            if fields is not None:
+                defaults = self.__hdr_defaults__
+                for k in fields:
+                    v = defaults[k]
+                    setattr(self, k, v if type(v) in _IMMUTABLE else copy.copy(v))
             for k, v in kwargs.items():
                 setattr(self, k, v)
-        if hasattr(self, "__hdr_fmt__"):
-            self._pack_hdr = partial(struct.pack, self.__hdr_fmt__)
 
     def __len__(self):
         return self.__hdr_len__ + len(self.data)
@@ -245,12 +280,10 @@ class Packet(metaclass=_MetaPacket):
 
     def unpack(self, buf):
         """Unpack the header fields from buf and set data to the rest."""
-        for k, v in zip(
-            self.__hdr_fields__,
-            struct.unpack(self.__hdr_fmt__, buf[: self.__hdr_len__]),
-            strict=False,
-        ):
-            setattr(self, k, v)
+        try:
+            self._unpack_hdr(buf)
+        except struct.error:
+            raise struct.error("unpack requires a buffer of %d bytes" % self.__hdr_len__) from None
         self.data = buf[self.__hdr_len__ :]
 
 

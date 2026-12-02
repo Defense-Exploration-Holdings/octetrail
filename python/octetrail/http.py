@@ -6,6 +6,7 @@ whitespace and length rules. There is no stream reassembly and no application
 dispatch.
 """
 
+import sys
 from collections import OrderedDict
 from io import BytesIO
 
@@ -25,23 +26,18 @@ def _parse(function, *args):
         raise LengthOverflowError(str(error)) from None
 
 
-def _headers(rows):
-    """Header rows as dpkt's dict: one value, or a list of values when repeated."""
-    return OrderedDict((name, values[0] if len(values) == 1 else values) for name, values in rows)
-
-
 def _buffer(buf):
     # dpkt reads through BytesIO, which takes any bytes-like object and
     # rejects the rest with its own TypeError.
-    return BytesIO(buf).getvalue()
+    return buf if type(buf) is bytes else BytesIO(buf).getvalue()
 
 
 def parse_headers(f):
     """Return the dict of headers read from the file object `f`."""
     start = f.tell()
-    rows, used = _parse(_native._http_parse_headers, _buffer(f.read()))
+    headers, used = _parse(_native._http_parse_headers, _buffer(f.read()))
     f.seek(start + used)
-    return _headers(rows)
+    return headers
 
 
 class HeaderValueError(UnpackError, ValueError):
@@ -62,15 +58,22 @@ class LengthOverflowError(UnpackError, OverflowError):
 
 def parse_body(f, headers):
     """Return the body read from the file object `f`, given the header dict."""
+    start = f.tell()
+    raw = _buffer(f.read())
+    body, used = _body(raw, 0, headers)
+    f.seek(start + used)
+    return body
+
+
+def _body(raw, off, headers):
+    """The body that starts at `off` in the bytes `raw`, and the offset after it."""
     try:
         chunked = headers.get("transfer-encoding", "").lower() == "chunked"
     except AttributeError as error:
         raise HeaderAttributeError(*error.args) from None
     if chunked:
-        start = f.tell()
-        body, used = _parse(_native._http_parse_chunked, _buffer(f.read()))
-        f.seek(start + used)
-        return body
+        body, used = _parse(_native._http_parse_chunked, raw[off:] if off else raw)
+        return body, off + used
     if "content-length" in headers:
         value = headers["content-length"]
         if not isinstance(value, str):
@@ -80,16 +83,15 @@ def parse_body(f, headers):
         if not (text.isascii() and text.isdigit()):
             raise HeaderValueError("invalid Content-Length: %r" % value)
         n = int(text)
-        try:
-            body = f.read(n)
-        except OverflowError as error:
-            raise LengthOverflowError(*error.args) from None
-        if len(body) != n:
-            raise NeedData("short body (missing %d bytes)" % (n - len(body)))
-        return body
+        if n > sys.maxsize:
+            raise LengthOverflowError("cannot fit 'int' into an index-sized integer")
+        end = off + n
+        if end > len(raw):
+            raise NeedData("short body (missing %d bytes)" % (end - len(raw)))
+        return raw[off:end], end
     if "content-type" in headers:
-        return f.read()
-    return b""
+        return raw[off:], len(raw)
+    return b"", off
 
 
 class Message(Packet):
@@ -116,13 +118,7 @@ class Message(Packet):
                 setattr(self, k, v)
 
     def unpack(self, buf, is_body_allowed=True):
-        f = BytesIO(buf)
-        self.headers = parse_headers(f)
-        if is_body_allowed:
-            self.body = parse_body(f, self.headers)
-        else:
-            self.body = b""
-        self.data = f.read()
+        _unpack_message(self, _buffer(buf), 0, is_body_allowed)
 
     def pack_hdr(self):
         return "".join(["%s: %s\r\n" % t for t in self.headers.items()])
@@ -137,10 +133,20 @@ class Message(Packet):
         return self.pack_hdr().encode("ascii", "ignore") + b"\r\n" + (self.body or b"")
 
 
+def _unpack_message(message, raw, start, is_body_allowed):
+    """Set the headers, body and data of `message` from `raw`, read from `start`."""
+    message.headers, used = _parse(_native._http_parse_headers, raw, start)
+    if is_body_allowed:
+        message.body, used = _body(raw, used, message.headers)
+    else:
+        message.body = b""
+    message.data = raw[used:]
+
+
 def _line(buf):
-    """The first line, with its line feed, and the rest, as BytesIO.readline reads it."""
+    """The first line, with its line feed, as BytesIO.readline reads it, and its end."""
     end = buf.find(b"\n") + 1 or len(buf)
-    return buf[:end], buf[end:]
+    return buf[:end], end
 
 
 class Request(Message):
@@ -201,7 +207,8 @@ class Request(Message):
     __proto = "HTTP"
 
     def unpack(self, buf):
-        line, rest = _line(_buffer(buf))
+        raw = _buffer(buf)
+        line, end = _line(raw)
         line = line.decode("ascii", "ignore")
         l_ = line.strip().split()
         if len(l_) < 2:
@@ -217,7 +224,7 @@ class Request(Message):
             self.version = l_[2][len(self.__proto) + 1 :]
         self.method = l_[0]
         self.uri = l_[1]
-        Message.unpack(self, rest)
+        _unpack_message(self, raw, end, True)
 
     def __str__(self):
         return "%s %s %s/%s\r\n" % (
@@ -247,7 +254,8 @@ class Response(Message):
     __proto = "HTTP"
 
     def unpack(self, buf):
-        line, rest = _line(_buffer(buf))
+        raw = _buffer(buf)
+        line, end = _line(raw)
         l_ = line.strip().decode("ascii", "ignore").split(None, 2)
         if len(l_) < 2 or not l_[0].startswith(self.__proto) or not l_[1].isdigit():
             raise UnpackError("invalid response: %r" % line)
@@ -257,7 +265,7 @@ class Response(Message):
         # RFC 2616, section 4.3: responses to HEAD, 1xx, 204 and 304 responses
         # carry no body.
         is_body_allowed = int(self.status) >= 200 and 204 != int(self.status) != 304
-        Message.unpack(self, rest, is_body_allowed)
+        _unpack_message(self, raw, end, is_body_allowed)
 
     def __str__(self):
         return "%s/%s %s %s\r\n" % (

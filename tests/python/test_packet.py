@@ -77,11 +77,40 @@ class PacketTests(unittest.TestCase):
             with self.assertRaises(PackError):
                 bytes(bad)
 
+    def test_unpack_reads_views_and_keeps_errors(self):
+        for buf in (bytearray(b"hello, world!"), memoryview(b"hello, world!")):
+            parsed = Foo(buf)
+            self.assertEqual((parsed.foo, parsed.bar, parsed.baz), (1751477356, 28460, b" wor"))
+            self.assertEqual(bytes(parsed.data), b"ld!")
+            self.assertIs(type(parsed.data), type(buf))
+        with self.assertRaisesRegex(struct.error, "^unpack requires a buffer of 10 bytes$"):
+            Foo().unpack(b"short")
+        with self.assertRaises(TypeError):
+            Foo().unpack("hello, world!")
+
+    def test_mutable_defaults_are_copied(self):
+        class Listed(Packet):
+            __hdr__ = (("items", "B", []), ("n", "B", 0))
+
+        first, second = Listed(), Listed()
+        first.items.append(1)
+        self.assertEqual(second.items, [])
+        self.assertEqual(Listed.__hdr_defaults__["items"], [])
+
+    def test_keyword_field_names(self):
+        class Odd(Packet):
+            __hdr__ = (("from", "B", 0), ("x", "B", 0))
+
+        odd = Odd(b"\x01\x02rest")
+        self.assertEqual((getattr(odd, "from"), odd.x, odd.data), (1, 2, b"rest"))
+
     def test_tuple_fields(self):
         class Pair(Packet):
             __hdr__ = (("bar", "II", (1, 2)),)
 
         self.assertEqual(bytes(Pair()), b"\0\0\0\1\0\0\0\2")
+        # As in dpkt, unpacking keeps one value per field and drops the rest.
+        self.assertEqual(Pair(b"\0\0\0\3\0\0\0\4").bar, 3)
 
     def test_bit_fields_and_repr(self):
         self.assertEqual(repr(Bits()), "Bits(c_flag=1)")

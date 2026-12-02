@@ -6,7 +6,6 @@ The extension header chain is read in Rust. The classes follow dpkt's
 
 import socket
 import struct
-from functools import partial
 
 from . import _native, ip
 from .errors import NeedData, NestingError, UnpackError
@@ -368,5 +367,4 @@ def _extension(raw, row):
     if row[0] != IP_PROTO_AH:
         ext.data = b""
     _fill(ext, raw, row, lazy=True)
-    ext._pack_hdr = partial(struct.pack, cls.__hdr_fmt__)
     return ext

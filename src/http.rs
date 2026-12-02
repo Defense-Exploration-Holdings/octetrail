@@ -96,6 +96,10 @@ fn strip_bytes(s: &[u8]) -> &[u8] {
 }
 /// `bytes.decode("ascii", "ignore")`.
 fn ascii(s: &[u8]) -> String {
+    if s.is_ascii() {
+        // All bytes kept: the common case, copied without a per-byte filter.
+        return String::from_utf8(s.to_vec()).unwrap_or_default();
+    }
     s.iter()
         .filter(|b| b.is_ascii())
         .map(|b| char::from(*b))
@@ -213,9 +217,10 @@ impl<'a> Reader<'a> {
 
 /// dpkt's `parse_headers`.
 fn headers(reader: &mut Reader<'_>) -> Result<Headers, Error> {
+    // Below this many names a repeated name is found by a scan of `out`.
+    // Above it a map keeps long header lists linear.
+    const SCAN_LIMIT: usize = 16;
     let mut out: Headers = Vec::new();
-    // Position of each name in `out`, so a repeated name is found without a
-    // scan of every earlier header.
     let mut index: HashMap<String, usize> = HashMap::new();
     loop {
         let line = ascii(strip_bytes(reader.readline()));
@@ -226,14 +231,26 @@ fn headers(reader: &mut Reader<'_>) -> Result<Headers, Error> {
             Some((name, value)) => (name, value.trim_start_matches(str_space)),
             None => (line.as_str(), ""),
         };
-        if split(name, None).len() != 1 {
+        // `name.split()` must give exactly one word.
+        let word = name.trim_matches(str_space);
+        if word.is_empty() || word.contains(str_space) {
             return Err(Error::Unpack(format!("invalid header: {}", py_repr(&line))));
         }
         let key = name.to_ascii_lowercase();
-        match index.get(&key) {
-            Some(&i) => out[i].1.push(value.to_owned()),
+        let found = if out.len() <= SCAN_LIMIT {
+            out.iter().position(|(k, _)| *k == key)
+        } else {
+            if index.is_empty() {
+                index.extend(out.iter().enumerate().map(|(i, (k, _))| (k.clone(), i)));
+            }
+            index.get(&key).copied()
+        };
+        match found {
+            Some(i) => out[i].1.push(value.to_owned()),
             None => {
-                index.insert(key.clone(), out.len());
+                if !index.is_empty() {
+                    index.insert(key.clone(), out.len());
+                }
                 out.push((key, vec![value.to_owned()]));
             }
         }

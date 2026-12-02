@@ -92,7 +92,8 @@ class Ethernet(Packet):
         self._next_type = None
         Packet.__init__(self, *args, **kwargs)
         # if data was given in kwargs, try to unpack it
-        if self.data and isinstance(self.data, (str, bytes)):
+        # The type check comes first: a decoded payload would compute its length.
+        if isinstance(self.data, (str, bytes)) and self.data:
             self._unpack_data(self.data)
 
     def _unpack_data(self, buf):
@@ -145,7 +146,7 @@ class Ethernet(Packet):
             tag = VLANtagISL(buf[isl : isl + VLANtagISL.__hdr_len__])
             self.vlan_tags = [tag]
             self.vlan = tag.id  # backward compatibility
-        Packet.unpack(self, buf[at:])
+        Packet.unpack(self, buf[at:] if at else buf)
         if kind == "typed":
             # Ethernet II
             self._next_type = self.type
